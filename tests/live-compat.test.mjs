@@ -14,7 +14,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describePlan, fingerprintOf, planFor, seenOf } from '../src/continuity.ts'
-import { MODELS } from '../src/models.ts'
+import { catalogueFromModels } from '../src/models.ts'
+import { MODEL_INFOS } from './support/model-infos.mjs'
 import { startDsh } from '../scripts/live-compat/acp.ts'
 import { claimsProblems } from '../scripts/live-compat/claims.ts'
 import { leadGroup, runningId } from '../scripts/live-compat/group.ts'
@@ -40,6 +41,8 @@ import { runMain, withTemp } from './support/run-harness.mjs'
 
 const TEST_TIMEOUT_MS = 20_000
 const test = (name, body) => nodeTest(name, { timeout: TEST_TIMEOUT_MS }, body)
+
+const MODELS = catalogueFromModels(MODEL_INFOS)
 
 const ROOT = resolve(import.meta.dirname, '..')
 const SCRIPT = join(ROOT, 'scripts', 'live-compat.mjs')

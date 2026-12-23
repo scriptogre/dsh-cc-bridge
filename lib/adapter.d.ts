@@ -8,6 +8,8 @@ type OptionsWithAnyPurpose = Omit<GenerateOptions, 'purpose'> & {
 export declare class ClaudeBridgeAdapter extends LlmAdapter {
     private readonly sessions;
     private readonly records;
+    private catalogue;
+    private models;
     private hold;
     private readonly config;
     private readonly log;
@@ -15,6 +17,8 @@ export declare class ClaudeBridgeAdapter extends LlmAdapter {
     constructor(config: BridgeConfig, log?: (line: string) => void, attachments?: () => ImageAttachments | undefined);
     dispose(): Promise<void>;
     providerInfo(provider: string): LlmProviderInfo;
+    private loadModels;
+    private fetchModels;
     listModels(provider: string): Promise<readonly LlmModelInfo[]>;
     resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo>;
     imageRequestPricing(_provider: string, model: string): LlmImageRequestPricing;

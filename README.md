@@ -30,9 +30,9 @@ Node 22.19 or later in the 22 line, or else Node 24 and up, is required; plus ds
    dsh plugin --profile web add dsh-cc-bridge
    ```
 3. **Restart dsh.** A plugin adds one route, `claude-bridge`, while disabling nothing: it resides alongside anything else that handles models.
-4. **Pick a model.** In dsh's model picker, choose one from the *Claude (subscription, via Claude Code)* group. In agent settings, the same model is written as `claude-bridge/claude-sonnet-5-5`; the [model list](docs/configuration.md#models) has every id.
+4. **Pick a model.** In dsh's model picker, choose one from the *Claude (subscription, via Claude Code)* group. In agent settings, the same model is written as `claude-bridge/claude-opus-5-6`; the [model list](docs/configuration.md#models) describes every id.
 
-The CLI that the bridge runs is the one bundled with the Agent SDK (Claude Code 2.1.336), rather than the `claude` installed on your `PATH`. Recorded test fixtures show it serving the 5.5 models. Set `pathToClaudeCodeExecutable` only when you want an alternative binary.
+The CLI that the bridge runs is the one bundled with the Agent SDK (Claude Code 2.1.357), rather than the `claude` installed on your `PATH`. The bridge asks that CLI for the model list at load time, so a newer CLI adds new models without a bridge release. Set `pathToClaudeCodeExecutable` only when you want an alternative binary.
 
 Tested with dsh 0.2.1-rc.2, 0.2.2-rc.5 and 0.2.3-alpha.4 on Claude Haiku 5.5 (commit 126ffb0).
 
@@ -78,7 +78,7 @@ Options go in the plugin's `config:` block. There are four; all are optional.
     allowExtraUsage: false
 ```
 
-Refer to [docs/configuration.md](docs/configuration.md) to see all options, the model table, effort tiers, plus whatever the child process runs with.
+Refer to [docs/configuration.md](docs/configuration.md) to see all options, the current model list, effort tiers, plus whatever the child process runs with.
 
 ## Credits
 

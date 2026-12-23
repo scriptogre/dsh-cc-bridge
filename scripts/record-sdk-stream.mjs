@@ -51,6 +51,7 @@ const tapToolCalls = options => {
 mock.module('@anthropic-ai/claude-agent-sdk', {
   namedExports: {
     query: ({ prompt, options }) => {
+      if (options.extraArgs === undefined) return real.query({ prompt, options })
       log({ kind: 'query', prompt, model: options.extraArgs?.model, effort: options.effort, thinkingDisplay: options.extraArgs?.['thinking-display'] })
       tapToolCalls(options)
       const sdk = real.query({ prompt, options })

@@ -20,8 +20,11 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, QUOTA_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import { OUT_OF_EXTRA_USAGE_MESSAGE, decide } from '../src/billing.ts'
 import { describePlan, fresh } from '../src/continuity.ts'
-import { MODELS, imageTierFor } from '../src/models.ts'
+import { catalogueFromModels, imageTierFor } from '../src/models.ts'
 import { MAX_REQUEST_IMAGES, MAX_REQUEST_IMAGE_BASE64_BYTES, REQUEST_IMAGE_BYTES } from '../src/images.ts'
+import { MODEL_INFOS } from './support/model-infos.mjs'
+
+const MODELS = catalogueFromModels(MODEL_INFOS)
 
 const ROOT = join(import.meta.dirname, '..')
 const read = (...path) => readFileSync(join(ROOT, ...path), 'utf8')
@@ -164,22 +167,22 @@ test('the configuration tiers and the Long context paragraph hold exactly the mo
 })
 
 test('a model moved to opt-in in the document while MODELS keeps it default is reported', () => {
-  const problems = tierProblems(mutatedConfiguration(['Opus 4.6 and Sonnet 4.6, where', 'Opus 4.6, Sonnet 4.6 and Haiku 5.5, where']))
+  const problems = tierProblems(mutatedConfiguration(['Opus 4.6, where', 'Opus 4.6 and Haiku 5.5, where']))
   assert.deepEqual(problems, ['Haiku 5.5 is in opt-in and default; MODELS says default'])
 })
 
 test('a model dropped from the tiers is reported', () => {
-  const problems = tierProblems(mutatedConfiguration([' and Haiku 5.5 get 1M', ' get 1M']))
+  const problems = tierProblems(mutatedConfiguration(['Haiku 5.5, Fable 5.2', 'Fable 5.2']))
   assert.deepEqual(problems, ['Haiku 5.5 is in no tier; MODELS says default'])
 })
 
 test('a model the document names and MODELS does not list is reported', () => {
-  const problems = tierProblems(mutatedConfiguration(['# Haiku 4.5 stays at 200K.', '# Haiku 4.5 and Haiku 9 stay at 200K.']))
+  const problems = tierProblems(mutatedConfiguration(['Haiku 4.5 stays at 200K.', 'Haiku 4.5 and Haiku 9 stay at 200K.']))
   assert.deepEqual(problems, ['the document names Haiku 9, which MODELS does not list'])
 })
 
 test('a model in the wrong tier is reported', () => {
-  const problems = tierProblems(mutatedConfiguration(['Fable 5.2, Fable 5, Opus 5.5', 'Fable 5.2, Opus 5.5'], ['# Haiku 4.5 stays at 200K.', '# Fable 5 and Haiku 4.5 stay at 200K.']))
+  const problems = tierProblems(mutatedConfiguration(['Fable 5.1, Fable 5, Opus 5', 'Fable 5.1, Opus 5'], ['Haiku 4.5 stays at 200K.', 'Fable 5 and Haiku 4.5 stay at 200K.']))
   assert.deepEqual(problems, ['Fable 5 is none in the document; MODELS says default'])
 })
 
@@ -277,7 +280,7 @@ test('the images paragraph states the sizes, the models of the smaller tier and 
 test('an image size, tier model or request limit the document states differently from the bridge is reported', () => {
   assert.deepEqual(imageProblems(mutatedHowItWorks(['long edge of 2000 px, or', 'long edge of 2576 px, or'])), ['the document says a long edge of 2576 px; the high tier asks for 2000'])
   assert.deepEqual(imageProblems(mutatedHowItWorks(['or 1568 px on', 'or 1500 px on'])), ['the document says 1500 px on the standard models; the tier asks for 1568'])
-  assert.deepEqual(imageProblems(mutatedHowItWorks(['Opus 4.6, Sonnet 4.6 and Haiku 4.5, and to', 'Opus 4.6 and Haiku 4.5, and to'])), ['the document gives Haiku 4.5, Opus 4.6 the smaller edge; MODELS has Haiku 4.5, Opus 4.6, Sonnet 4.6'])
+  assert.deepEqual(imageProblems(mutatedHowItWorks(['Opus 4.6 and Haiku 4.5, and to', 'Opus 4.6, and to'])), ['the document gives Opus 4.6 the smaller edge; MODELS has Haiku 4.5, Opus 4.6'])
   assert.deepEqual(imageProblems(mutatedHowItWorks(['and to 3.75 MiB', 'and to 5 MiB'])), [`the document says 5 MiB per image; the bridge asks for ${REQUEST_IMAGE_BYTES} bytes`])
   assert.deepEqual(imageProblems(mutatedHowItWorks(['at most 100 images', 'at most 20 images'])), ['the document says 20 images; the bridge allows 100'])
   assert.deepEqual(imageProblems(mutatedHowItWorks(['and 20 MiB of base64', 'and 10 MiB of base64'])), [`the document says 10 MiB of base64; the bridge allows ${MAX_REQUEST_IMAGE_BASE64_BYTES} bytes`])
@@ -326,17 +329,17 @@ test('the model table holds the effort levels, defaults, windows and image edges
 })
 
 test('a model table cell that differs from MODELS, a missing row or an extra row is reported', () => {
-  assert.deepEqual(modelTableProblems(mutatedConfiguration(['| low, medium, high, max | high | with `longContext` | 1568 px |\n| Sonnet 4.6', '| low, medium, high, xhigh, max | high | with `longContext` | 1568 px |\n| Sonnet 4.6'])),
+  assert.deepEqual(modelTableProblems(mutatedConfiguration(['| low, medium, high, max | high | with `longContext` | 1568 px |', '| low, medium, high, xhigh, max | high | with `longContext` | 1568 px |'])),
     ['claude-opus-4-6 has effort levels "low, medium, high, xhigh, max" in the table; MODELS has "low, medium, high, max"'])
   assert.deepEqual(modelTableProblems(mutatedConfiguration(['| medium | by default | 2000 px |\n| Opus 5.5', '| high | by default | 2000 px |\n| Opus 5.5'])),
-    ['claude-fable-5-2 has default effort "high" in the table; MODELS has "medium"'])
+    ['claude-opus-5-6 has default effort "high" in the table; MODELS has "medium"'])
   assert.deepEqual(modelTableProblems(mutatedConfiguration(['| high | by default | 2000 px |\n| Opus 4.8', '| high | never | 2000 px |\n| Opus 4.8'])),
     ['claude-fable-5 has 1M window "never" in the table; MODELS has "by default"'])
   assert.deepEqual(modelTableProblems(mutatedConfiguration(['| none | none | never | 1568 px |', '| none | none | never | 2000 px |'])),
-    ['claude-haiku-4-5 has image long edge "2000 px" in the table; MODELS has "1568 px"'])
-  assert.deepEqual(modelTableProblems(mutatedConfiguration(['| Haiku 4.5 | `claude-haiku-4-5` | none | none | never | 1568 px |\n', ''])),
-    ['the table has no row for claude-haiku-4-5'])
-  assert.deepEqual(modelTableProblems(mutatedConfiguration(['| Haiku 4.5 | `claude-haiku-4-5` | none | none | never | 1568 px |\n', '| Haiku 4.5 | `claude-haiku-4-5` | none | none | never | 1568 px |\n| Haiku 9 | `claude-haiku-9` | none | none | never | 1568 px |\n'])),
+    ['claude-haiku-4-5-20251001 has image long edge "2000 px" in the table; MODELS has "1568 px"'])
+  assert.deepEqual(modelTableProblems(mutatedConfiguration(['| Haiku 4.5 | `claude-haiku-4-5-20251001` | none | none | never | 1568 px |\n', ''])),
+    ['the table has no row for claude-haiku-4-5-20251001'])
+  assert.deepEqual(modelTableProblems(mutatedConfiguration(['| Haiku 4.5 | `claude-haiku-4-5-20251001` | none | none | never | 1568 px |\n', '| Haiku 4.5 | `claude-haiku-4-5-20251001` | none | none | never | 1568 px |\n| Haiku 9 | `claude-haiku-9` | none | none | never | 1568 px |\n'])),
     ['the table has a row for `claude-haiku-9`, which MODELS does not list'])
 })
 

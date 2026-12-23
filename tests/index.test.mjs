@@ -14,9 +14,9 @@ const queries = []
 
 mock.module('@anthropic-ai/claude-agent-sdk', {
   namedExports: {
-    query: () => {
+    query: ({ options }) => {
       const fake = new FakeQuery()
-      queries.push(fake)
+      if (options.extraArgs !== undefined) queries.push(fake)
       return fake
     },
   },

@@ -257,7 +257,9 @@ const retire = async (owner, passed) => {
 }
 
 mock.module('@anthropic-ai/claude-agent-sdk', {
-  namedExports: { query: ({ prompt, options }) => world.spawn(prompt, options) },
+  namedExports: {
+    query: ({ prompt, options }) => (options.extraArgs === undefined ? new FakeQuery() : world.spawn(prompt, options)),
+  },
 })
 
 const { ClaudeBridgeAdapter } = await import('../src/adapter.ts')

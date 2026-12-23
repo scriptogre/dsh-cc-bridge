@@ -140,7 +140,7 @@ An image the user attaches, or a tool returns, reaches Claude as an image, not a
 
 The bridge asks dsh's attachment service for a version of each image that fits a size, and sends that. dsh's own text naming the image goes beside it. A tool's image comes back to a parked round as an MCP image after its text.
 
-**Image limits.** Each image is asked of dsh's attachment service as a version fitted to a long edge of 2000 px, or 1568 px on Opus 4.6, Sonnet 4.6 and Haiku 4.5, and to 3.75 MiB. A request carries at most 100 images and 20 MiB of base64; past that the call fails with `IMAGE_OFFLOAD_REQUIRED`, which asks dsh to offload the oldest images and try again. An image dsh has offloaded is described in words.
+**Image limits.** Each image is asked of dsh's attachment service as a version fitted to a long edge of 2000 px, or 1568 px on Opus 4.6 and Haiku 4.5, and to 3.75 MiB. A request carries at most 100 images and 20 MiB of base64; past that the call fails with `IMAGE_OFFLOAD_REQUIRED`, which asks dsh to offload the oldest images and try again. An image dsh has offloaded is described in words.
 
 Only images in user messages and tool results are sent. An image in an assistant message is still named by its marker.
 

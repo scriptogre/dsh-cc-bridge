@@ -8,7 +8,8 @@ import type {
   ContentBlock, GenerateOptions, ImageBlock, LlmImageRequestPricing, LlmModelInfo, LlmProviderInfo,
   LlmResolvedModelInfo, RequestMessage, StreamChunk, TokenUsage, ToolResultMessage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
-import { MODELS, offeredEffort, cliModelId, contextWindowFor, inputModalitiesFor, reasoningFor } from './models.ts'
+import { catalogueFromModels, offeredEffort, cliModelId, contextWindowFor, inputModalitiesFor, reasoningFor } from './models.ts'
+import type { Model } from './models.ts'
 import { createToolServer } from './tools.ts'
 import { BridgeSession, SessionStore } from './session.ts'
 import {
@@ -34,6 +35,10 @@ const CHILD_ENV = {
   DISABLE_AUTO_COMPACT: '1',
   CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1',
 }
+
+const holdModelPrompt = (): AsyncIterable<SDKUserMessage> => ({
+  [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<SDKUserMessage>>(() => {}) }),
+})
 
 const AUTH_REDIRECTS = [
   'ANTHROPIC_API_KEY',
@@ -265,10 +270,8 @@ const toolUseField = (block: Record<string, unknown>, field: 'id' | 'name'): str
   )
 }
 
-const effortFor = (options: OptionsWithAnyPurpose): string | undefined => {
-  const requested = options.reasoningEffort
-  if (requested === undefined) return undefined
-  const effort = offeredEffort(options.model, requested)
+const effortFor = (options: OptionsWithAnyPurpose, requested: string, models: readonly Model[]): string | undefined => {
+  const effort = offeredEffort(models.find(entry => entry.id === options.model), requested)
   if (effort !== undefined) return effort
   throw new LlmError(
     `provider "${options.provider}" model "${options.model}" does not support reasoning effort "${requested}"`,
@@ -294,6 +297,8 @@ interface Started {
 export class ClaudeBridgeAdapter extends LlmAdapter {
   private readonly sessions = new SessionStore()
   private readonly records = new Map<string, SessionRecord>()
+  private catalogue: readonly Model[] | undefined
+  private models: Promise<readonly Model[]> | undefined
   private hold: { readonly until: number; readonly refusal: string; readonly family: string | undefined } | undefined
 
   private readonly config: BridgeConfig
@@ -316,25 +321,65 @@ export class ClaudeBridgeAdapter extends LlmAdapter {
     return { id: provider, name: 'Claude (subscription, via Claude Code)' }
   }
 
-  override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
-    return Promise.resolve(MODELS.map(model => ({
+  private loadModels(): Promise<readonly Model[]> {
+    if (this.catalogue !== undefined) return Promise.resolve(this.catalogue)
+    if (this.models !== undefined) return this.models
+    const loading = this.fetchModels()
+      .then(models => {
+        this.catalogue = models
+        return models
+      })
+      .catch((error: unknown) => {
+        this.models = undefined
+        throw error
+      })
+    this.models = loading
+    return loading
+  }
+
+  private async fetchModels(): Promise<readonly Model[]> {
+    const controller = new AbortController()
+    const sdk = query({
+      prompt: holdModelPrompt(),
+      options: {
+        abortController: controller,
+        cwd: this.config.cwd ?? process.cwd(),
+        env: childEnv(),
+        tools: [],
+        permissionMode: 'bypassPermissions',
+        settingSources: [],
+        ...(this.config.pathToClaudeCodeExecutable === undefined
+          ? {}
+          : { pathToClaudeCodeExecutable: this.config.pathToClaudeCodeExecutable }),
+      },
+    })
+    try {
+      return catalogueFromModels(await sdk.supportedModels())
+    } finally {
+      controller.abort()
+    }
+  }
+
+  override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    const models = await this.loadModels()
+    return models.map(model => ({
       provider,
       id: model.id,
       name: model.name,
-      inputModalities: inputModalitiesFor(model.id),
-    })))
+      inputModalities: inputModalitiesFor(model),
+    }))
   }
 
-  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-    const known = MODELS.find(entry => entry.id === model)
-    return Promise.resolve({
+  override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    const known = (await this.loadModels()).find(entry => entry.id === model)
+    return {
       provider,
       id: model,
       name: known?.name ?? model,
       context: { contextWindow: contextWindowFor(model, this.config.longContext === true) },
-      reasoning: reasoningFor(model),
-      inputModalities: inputModalitiesFor(model),
-    })
+      reasoning: reasoningFor(known),
+      inputModalities: inputModalitiesFor(known),
+    }
   }
 
   override imageRequestPricing(_provider: string, model: string): LlmImageRequestPricing {
@@ -371,7 +416,12 @@ export class ClaudeBridgeAdapter extends LlmAdapter {
 
     const tools = options.purpose === undefined ? options.tools ?? [] : []
     const conversation = splitMessages(options.messages, images)
-    const effort = effortFor(options)
+    let effort: string | undefined
+    if (options.reasoningEffort !== undefined) {
+      const models = this.catalogue ?? await this.loadModels()
+      options.signal?.throwIfAborted()
+      effort = effortFor(options, options.reasoningEffort, models)
+    }
     if (tools.length === 0) {
       const { session } = await this.begin(key, options, tools, conversation, effort, undefined)
       yield * this.consume(key, session, options)
