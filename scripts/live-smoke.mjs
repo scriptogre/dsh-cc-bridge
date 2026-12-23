@@ -135,6 +135,7 @@ const run = async () => {
       mock.module('@anthropic-ai/claude-agent-sdk', {
         namedExports: {
           query: ({ prompt, options }) => {
+            if (options.extraArgs === undefined) return real.query({ prompt, options })
             queries += 1
             const sdk = real.query({ prompt, options })
             return {

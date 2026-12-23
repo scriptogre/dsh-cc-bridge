@@ -1,17 +1,16 @@
-
+import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { LlmModelReasoningInfo, ModelModality } from '@deepseek-ai/dsh-llm'
 
 type LongContext = 'default' | 'opt-in' | 'none'
 
-type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+
+export type Effort = (typeof EFFORTS)[number]
 
 type Resolution = 'high' | 'standard'
 
-const LOW_TO_MAX: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
-const LOW_TO_MAX_WITHOUT_XHIGH: readonly Effort[] = ['low', 'medium', 'high', 'max']
-
-type Model = {
+export type Model = {
   id: string
   name: string
   contextWindow: number
@@ -22,53 +21,108 @@ type Model = {
   | { efforts: readonly Effort[]; defaultEffort: Effort }
 )
 
-export const MODELS = [
-  { id: 'claude-fable-5-2', name: 'Claude Fable 5.2', contextWindow: 200_000, longContext: 'default', resolution: 'high', efforts: LOW_TO_MAX, defaultEffort: 'medium' },
-  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', contextWindow: 200_000, longContext: 'default', resolution: 'high', efforts: LOW_TO_MAX, defaultEffort: 'medium' },
-  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', contextWindow: 200_000, longContext: 'default', resolution: 'high', efforts: LOW_TO_MAX, defaultEffort: 'medium' },
-  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', contextWindow: 200_000, longContext: 'default', resolution: 'high', efforts: LOW_TO_MAX, defaultEffort: 'medium' },
-  { id: 'claude-opus-5', name: 'Claude Opus 5', contextWindow: 200_000, longContext: 'default', resolution: 'high', efforts: LOW_TO_MAX, defaultEffort: 'high' },
-  { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', contextWindow: 200_000, longContext: 'default', resolution: 'high', efforts: LOW_TO_MAX, defaultEffort: 'high' },
-  { id: 'claude-fable-5', name: 'Claude Fable 5', contextWindow: 200_000, longContext: 'default', resolution: 'high', efforts: LOW_TO_MAX, defaultEffort: 'high' },
-  { id: 'claude-opus-4-8', name: 'Claude Opus 4.8', contextWindow: 200_000, longContext: 'default', resolution: 'high', efforts: LOW_TO_MAX, defaultEffort: 'high' },
-  { id: 'claude-opus-4-7', name: 'Claude Opus 4.7', contextWindow: 200_000, longContext: 'default', resolution: 'high', efforts: LOW_TO_MAX, defaultEffort: 'xhigh' },
-  { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', contextWindow: 200_000, longContext: 'opt-in', resolution: 'standard', efforts: LOW_TO_MAX_WITHOUT_XHIGH, defaultEffort: 'high' },
-  { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', contextWindow: 200_000, longContext: 'opt-in', resolution: 'standard', efforts: LOW_TO_MAX_WITHOUT_XHIGH, defaultEffort: 'high' },
-  { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', contextWindow: 200_000, longContext: 'none', resolution: 'standard', efforts: [] },
-] as const satisfies readonly Model[]
+type Traits = {
+  contextWindow: number
+  longContext: LongContext
+  resolution: Resolution
+}
 
-export type ModelId = (typeof MODELS)[number]['id']
-
+const BASE_WINDOW = 200_000
 const LONG_CONTEXT_WINDOW = 1_000_000
+const CLAUDE_ID = /^claude-(?:fable|opus|sonnet|haiku)-/
 
-function asksForLongContext(model: string, longContext: boolean): boolean {
-  const known = MODELS.find(entry => entry.id === model)
-  const mode: LongContext | undefined = known?.longContext
-  return mode === 'default' || (mode === 'opt-in' && longContext)
+const MODERN_TRAITS: Traits = { contextWindow: BASE_WINDOW, longContext: 'default', resolution: 'high' }
+const OTHER_TRAITS: Traits = { contextWindow: BASE_WINDOW, longContext: 'none', resolution: 'standard' }
+
+const SPECIAL_TRAITS: Readonly<Record<string, Partial<Traits>>> = {
+  'claude-opus-4-6': { longContext: 'opt-in', resolution: 'standard' },
+  'claude-sonnet-4-6': { longContext: 'opt-in', resolution: 'standard' },
+  'claude-haiku-4-5': { longContext: 'none', resolution: 'standard' },
+}
+
+const DEFAULT_EFFORTS: Readonly<Record<string, Effort>> = {
+  'claude-fable-5-2': 'medium',
+  'claude-opus-5-6': 'medium',
+  'claude-sonnet-5-6': 'medium',
+  'claude-opus-5-5': 'medium',
+  'claude-sonnet-5-5': 'medium',
+  'claude-haiku-5-5': 'medium',
+  'claude-opus-5': 'high',
+  'claude-sonnet-5': 'high',
+  'claude-fable-5': 'high',
+  'claude-opus-4-8': 'high',
+  'claude-opus-4-7': 'xhigh',
+}
+
+const baseId = (model: string): string => model.replace(/-\d{8}$/, '')
+
+const traitsFor = (model: string): Traits => {
+  const id = baseId(model)
+  const base = CLAUDE_ID.test(id) ? MODERN_TRAITS : OTHER_TRAITS
+  return { ...base, ...SPECIAL_TRAITS[id] }
+}
+
+const isEffort = (value: string): value is Effort => (EFFORTS as readonly string[]).includes(value)
+
+const defaultEffortFor = (model: string, efforts: readonly Effort[]): Effort | undefined => {
+  if (efforts.length === 0) return undefined
+  const preferred = DEFAULT_EFFORTS[baseId(model)] ?? 'high'
+  if (efforts.includes(preferred)) return preferred
+  if (efforts.includes('medium')) return 'medium'
+  return efforts[efforts.length - 1]
+}
+
+export const modelFromInfo = (info: ModelInfo): Model | undefined => {
+  if (info.value === 'default') return undefined
+  const id = info.resolvedModel ?? info.value
+  if (id === 'default') return undefined
+  const name = info.displayName.startsWith('Claude ') ? info.displayName : `Claude ${info.displayName}`
+  const efforts = info.supportsEffort === false
+    ? []
+    : (info.supportedEffortLevels ?? []).filter(isEffort)
+  const traits = traitsFor(id)
+  const defaultEffort = defaultEffortFor(id, efforts)
+  if (defaultEffort === undefined) {
+    return { id, name, ...traits, efforts: [] }
+  }
+  return { id, name, ...traits, efforts, defaultEffort }
+}
+
+export const catalogueFromModels = (infos: readonly ModelInfo[]): readonly Model[] => {
+  const seen = new Set<string>()
+  const models: Model[] = []
+  for (const info of infos) {
+    const model = modelFromInfo(info)
+    if (model === undefined || seen.has(model.id)) continue
+    seen.add(model.id)
+    models.push(model)
+  }
+  return models
 }
 
 export function cliModelId(model: string, longContext: boolean): string {
-  return asksForLongContext(model, longContext) ? `${model}[1m]` : model
+  const mode = traitsFor(model).longContext
+  const long = mode === 'default' || (mode === 'opt-in' && longContext)
+  return long ? `${model}[1m]` : model
 }
 
 export function contextWindowFor(model: string, longContext: boolean): number {
-  const known = MODELS.find(entry => entry.id === model)
-  if (known === undefined) return 200_000
-  return asksForLongContext(model, longContext) ? LONG_CONTEXT_WINDOW : known.contextWindow
+  const traits = traitsFor(model)
+  const long = traits.longContext === 'default' || (traits.longContext === 'opt-in' && longContext)
+  return long ? LONG_CONTEXT_WINDOW : traits.contextWindow
 }
 
-export function reasoningFor(model: string): LlmModelReasoningInfo | undefined {
-  const known: Model | undefined = MODELS.find(entry => entry.id === model)
-  if (known === undefined || known.defaultEffort === undefined) return undefined
+export function reasoningFor(model: Model | undefined): LlmModelReasoningInfo | undefined {
+  if (model === undefined || model.defaultEffort === undefined) return undefined
   return {
-    efforts: known.efforts.map(effort => ({ id: ReasoningEffortId(effort), name: effort })),
-    defaultEffort: ReasoningEffortId(known.defaultEffort),
+    efforts: model.efforts.map(effort => ({ id: ReasoningEffortId(effort), name: effort })),
+    defaultEffort: ReasoningEffortId(model.defaultEffort),
   }
 }
 
-export function offeredEffort(model: string, requested: string): string | undefined {
-  const offered: readonly string[] = MODELS.find(entry => entry.id === model)?.efforts ?? []
-  return offered.includes(requested) ? requested : undefined
+export function offeredEffort(model: Model | undefined, requested: string): string | undefined {
+  const efforts: readonly Effort[] = model?.efforts ?? []
+  return efforts.includes(requested as Effort) ? requested : undefined
 }
 
 const IMAGE_TIERS = {
@@ -77,10 +131,9 @@ const IMAGE_TIERS = {
 } as const satisfies Record<Resolution, { longEdge: number; visualTokens: number }>
 
 export function imageTierFor(model: string): { readonly longEdge: number; readonly visualTokens: number } {
-  const known: Model | undefined = MODELS.find(entry => entry.id === model)
-  return IMAGE_TIERS[known?.resolution ?? 'standard']
+  return IMAGE_TIERS[traitsFor(model).resolution]
 }
 
-export function inputModalitiesFor(model: string): readonly ModelModality[] | undefined {
-  return MODELS.some(entry => entry.id === model) ? ['text', 'image'] : undefined
+export function inputModalitiesFor(model: Model | undefined): readonly ModelModality[] | undefined {
+  return model === undefined ? undefined : ['text', 'image']
 }

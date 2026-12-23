@@ -7,6 +7,8 @@
  * need is exactly what the CLI does not send.
  */
 
+import { MODEL_INFOS } from './model-infos.mjs'
+
 const SESSION_ID = '00000000-0000-4000-8000-000000000000'
 const MESSAGE_ID = 'msg_fake_1'
 const TOOL_PREFIX = 'mcp__harness-tools__'
@@ -75,7 +77,7 @@ export const cleanResult = (text = '') => ({
 
 /** One fake CLI query: a stream the test pushes events into, plus its teardown. */
 export class FakeQuery {
-  constructor() {
+  constructor(modelInfos = MODEL_INFOS, modelFailure = undefined) {
     this.queue = []
     this.pending = []
     this.done = false
@@ -83,6 +85,8 @@ export class FakeQuery {
     this.interrupted = false
     this.interruptOptions = []
     this.serial = 0
+    this.modelInfos = modelInfos
+    this.modelFailure = modelFailure
   }
 
   /** One SDK message of any type, as the CLI streams it. */
@@ -171,6 +175,11 @@ export class FakeQuery {
   async interrupt(options) {
     this.interrupted = true
     this.interruptOptions.push(options)
+  }
+
+  async supportedModels() {
+    if (this.modelFailure !== undefined) throw this.modelFailure
+    return this.modelInfos
   }
 
   [Symbol.asyncIterator]() {

@@ -18,6 +18,6 @@ Every query asks the CLI for summarized thinking, whether or not it names a leve
 
 ## Consequences
 
-- The table in `src/models.ts` is a measurement. A newer CLI that changes levels or defaults needs it measured again. `tests/models.test.mjs` pins the measured table, and the [configuration](../configuration.md#models) page is checked against it.
+- The CLI's model list supplies the effort levels. The defaults and legacy capability exceptions in `src/models.ts` are measurements; a newer CLI that changes defaults needs them measured again. `tests/models.test.mjs` pins the mapping, and the [configuration](../configuration.md#models) page is checked against the recorded model list.
 - The harness fills the model's default into a call that names no level, so the bridge sends it explicitly. The CLI's own default is never the one on the wire for a listed model.
 - A caller asking for a level that is not offered gets an error, not a quiet substitute.

@@ -17,11 +17,11 @@ An example with every option:
 - id: claude-bridge
   name: 'dsh-cc-bridge'
   config:
-    # Also ask for the 1M window on Opus 4.6 and Sonnet 4.6, where it is plan
-    # gated or paid by usage credits. Opus 4.6 is free on Max but not on Pro;
-    # Sonnet 4.6 needs usage credits. Fable 5.2, Fable 5, Opus 5.5, Opus 5, 4.8
-    # and 4.7, Sonnet 5 and 5.5 and Haiku 5.5 get 1M without this.
-    # Haiku 4.5 stays at 200K.
+    # Also ask for the 1M window on Opus 4.6, where it is plan gated or paid by
+    # usage credits. Opus 4.6 is free on Max but not on Pro.
+    # Opus 5.6, Opus 5.5, Sonnet 5.6, Sonnet 5.5, Haiku 5.5, Fable 5.2,
+    # Fable 5.1, Fable 5, Opus 5, Opus 4.8, Opus 4.7 and Sonnet 5 get 1M
+    # without this. Haiku 4.5 stays at 200K.
     longContext: false
     # Run a different claude binary. PATH is not consulted; left unset, the SDK
     # runs the one bundled in its own dependency.
@@ -36,42 +36,46 @@ Leave out an option to take its default. The bridge reads no other option.
 
 ### The CLI binary
 
-The bundled CLI is Claude Code 2.1.336, from Agent SDK 0.3.336. The recorded test fixtures show it serving the 5.5 models. You only need `pathToClaudeCodeExecutable` to run a different build. A different build must understand the flags and settings the bridge passes: `--thinking-display`, `--replay-user-messages`, `--strict-mcp-config`, and the `claudeMdExcludes` setting. The tested floor is 2.1.336.
+The bundled CLI is Claude Code 2.1.357, from Agent SDK 0.3.357. The recorded test fixtures show it serving the 5.5 models. You only need `pathToClaudeCodeExecutable` to run a different build. A different build must understand the flags and settings the bridge passes: `--thinking-display`, `--replay-user-messages`, `--strict-mcp-config`, and the `claudeMdExcludes` setting. The tested floor is 2.1.336.
 
 ## Models
 
-The bridge lists these models. A model id the bridge does not list is still passed to the CLI as written, with a 200K window, the 1568 px image edge, and no declared image input. A wrong id comes back as a [404 from the CLI](troubleshooting.md#model-not-available).
+The bridge asks the CLI for its model list each time it loads. A newer CLI adds its models without a bridge release. The table below is what the bundled CLI reports. It resolves family aliases to concrete wire ids and leaves out the CLI's `default` row.
+
+A model id the bridge does not list is still passed to the CLI as written. An id outside the Claude model families gets a 200K window, the 1568 px image edge, and no declared image input. A wrong id comes back as a [404 from the CLI](troubleshooting.md#model-not-available).
 
 | Model | Id | Effort levels | Default effort | 1M window | Image long edge |
 |---|---|---|---|---|---|
-| Fable 5.2 | `claude-fable-5-2` | low, medium, high, xhigh, max | medium | by default | 2000 px |
+| Opus 5.6 | `claude-opus-5-6` | low, medium, high, xhigh, max | medium | by default | 2000 px |
 | Opus 5.5 | `claude-opus-5-5` | low, medium, high, xhigh, max | medium | by default | 2000 px |
+| Sonnet 5.6 | `claude-sonnet-5-6` | low, medium, high, xhigh, max | medium | by default | 2000 px |
 | Sonnet 5.5 | `claude-sonnet-5-5` | low, medium, high, xhigh, max | medium | by default | 2000 px |
+| Fable 5.2 | `claude-fable-5-2` | low, medium, high, xhigh, max | medium | by default | 2000 px |
 | Haiku 5.5 | `claude-haiku-5-5` | low, medium, high, xhigh, max | medium | by default | 2000 px |
-| Opus 5 | `claude-opus-5` | low, medium, high, xhigh, max | high | by default | 2000 px |
+| Fable 5.1 | `claude-fable-5-1` | low, medium, high, xhigh, max | high | by default | 2000 px |
+| Haiku 4.5 | `claude-haiku-4-5-20251001` | none | none | never | 1568 px |
 | Sonnet 5 | `claude-sonnet-5` | low, medium, high, xhigh, max | high | by default | 2000 px |
+| Opus 5 | `claude-opus-5` | low, medium, high, xhigh, max | high | by default | 2000 px |
 | Fable 5 | `claude-fable-5` | low, medium, high, xhigh, max | high | by default | 2000 px |
 | Opus 4.8 | `claude-opus-4-8` | low, medium, high, xhigh, max | high | by default | 2000 px |
 | Opus 4.7 | `claude-opus-4-7` | low, medium, high, xhigh, max | xhigh | by default | 2000 px |
 | Opus 4.6 | `claude-opus-4-6` | low, medium, high, max | high | with `longContext` | 1568 px |
-| Sonnet 4.6 | `claude-sonnet-4-6` | low, medium, high, max | high | with `longContext` | 1568 px |
-| Haiku 4.5 | `claude-haiku-4-5` | none | none | never | 1568 px |
 
 The catalogue carries no per-model cost. Usage is billed to the plan, so a dollar figure would be invented.
 
-A test compares this table with `src/models.ts`, so it cannot drift from the code.
+A test compares this table with the model list fixture the bundled CLI was recorded with, so the document stays tied to that CLI.
 
 ### Reasoning effort
 
-The bridge passes effort levels through under the names Anthropic uses. It does not rename or map any: a level reaches Claude as the word you chose. There is no `minimal`.
+The CLI reports which effort levels each model offers. The bridge passes those levels through under the names Anthropic uses, and it maps no level to another: a level reaches Claude as the word you chose. There is no `minimal`.
 
-- A model with levels offers the ones in its row. Opus 4.6 and Sonnet 4.6 have no `xhigh`: the CLI sends `high` for it, so the bridge does not offer it.
+- A model with levels offers the ones in its row. The bundled CLI gives Opus 4.6 no `xhigh`: the CLI sends `high` for it, so the bridge does not offer it.
 - Haiku 4.5 has no levels. The bridge sends no effort to it.
 - When a call names no level, the harness fills in the model's default from the table, and the bridge sends it.
 - A level a model does not offer is refused with `UNSUPPORTED_REASONING_EFFORT` before the CLI starts. The same applies to any level on a model the bridge does not list. Nothing is sent as a different level, or silently dropped. See [troubleshooting](troubleshooting.md#unsupported_reasoning_effort).
 - Every query asks the CLI for summarized thinking, whether or not it names a level. Reasoning streams when the model produces it; the recorded fixtures show it for Sonnet 5.5.
 
-The levels and defaults were measured on Claude Code CLI 2.1.336, not copied from documentation, which differs on defaults. A later CLI that changes either needs them measured again.
+The levels come from the CLI. Default efforts and the capability settings below were measured on Claude Code CLI 2.1.336; a newly listed model uses the bridge's default effort for its family until it is measured.
 
 ### Long context
 

@@ -25,6 +25,7 @@ import {
 } from './support/fake-query.mjs'
 import { load } from './support/wire-contract.mjs'
 import { FakeAttachments, bytesOf, imageBlock, imageRef } from './support/fake-attachments.mjs'
+import { MODEL_INFOS } from './support/model-infos.mjs'
 
 /**
  * Every test runs under a bound. node:test has none by default, and most awaits
@@ -42,13 +43,22 @@ const test = (name, body) => nodeTest(name, { timeout: TEST_TIMEOUT_MS }, body)
  * message the adapter wrote to it, and `prompt` is the text of the first.
  */
 const calls = []
+const modelCalls = []
+let modelFailure
 
 const textOfInput = message => message.message.content.map(block => block.text).join('')
 
 mock.module('@anthropic-ai/claude-agent-sdk', {
   namedExports: {
     query: ({ prompt, options }) => {
-      const fake = new FakeQuery()
+      const fake = new FakeQuery(undefined, modelFailure)
+      if (options.extraArgs === undefined) {
+        void prompt[Symbol.asyncIterator]().next()
+        const record = { options, fake, aborted: false }
+        options.abortController?.signal.addEventListener('abort', () => { record.aborted = true })
+        modelCalls.push(record)
+        return fake
+      }
       const record = { options, fake, aborted: false, othersAlive: calls.filter(call => !call.aborted).length, inputs: [] }
       Object.defineProperty(record, 'prompt', { get: () => (typeof prompt === 'string' ? prompt : record.inputs[0] && textOfInput(record.inputs[0])) })
       if (typeof prompt !== 'string') void (async () => { for await (const message of prompt) record.inputs.push(message); record.inputEnded = true })()
@@ -202,7 +212,7 @@ const finishFresh = async next => {
   await within(next)
 }
 
-beforeEach(() => { calls.length = 0 })
+beforeEach(() => { calls.length = 0; modelCalls.length = 0; modelFailure = undefined })
 
 test('both results of a parallel tool round are delivered, including the undispatched one', async () => {
   const adapter = new ClaudeBridgeAdapter({})
@@ -1020,7 +1030,10 @@ const startTurn = (adapter, extra = {}) => {
 
 /** One whole turn in which the CLI says `say(fake)` and then ends. */
 const runTurn = async (adapter, say, extra = {}) => {
-  const { turn, round } = startTurn(adapter, extra)
+  const before = calls.length
+  const turn = collect(adapter.stream(baseOptions(extra)))
+  if (calls.length === before) await queriesStarted(before + 1)
+  const round = calls.at(-1)
   say(round.fake)
   round.fake.end()
   return { round, ...(await within(turn)) }
@@ -1605,30 +1618,35 @@ test('a host abort that lands as the message ending a detached call arrives ends
 })
 
 test('the model info the adapter resolves carries the efforts of the catalogue, and none for a model with no level to choose', async () => {
-  const { MODELS, reasoningFor } = await import('../src/models.ts')
+  const { catalogueFromModels, reasoningFor } = await import('../src/models.ts')
+  const models = catalogueFromModels(MODEL_INFOS)
   const adapter = new ClaudeBridgeAdapter({})
-  for (const id of [...MODELS.map(entry => entry.id), 'claude-not-in-the-catalogue']) {
+  for (const id of [...models.map(entry => entry.id), 'claude-not-in-the-catalogue']) {
     const resolved = await adapter.resolveModel('claude-bridge', id)
     const prepared = (await adapter.prepareCall('claude-bridge', id)).model
-    assert.deepEqual(resolved.reasoning, reasoningFor(id), `${id}: resolveModel`)
-    assert.deepEqual(prepared.reasoning, reasoningFor(id), `${id}: prepareCall`)
+    const expected = reasoningFor(models.find(entry => entry.id === id))
+    assert.deepEqual(resolved.reasoning, expected, `${id}: resolveModel`)
+    assert.deepEqual(prepared.reasoning, expected, `${id}: prepareCall`)
   }
 
   const efforts = async id => (await adapter.resolveModel('claude-bridge', id)).reasoning?.efforts.map(effort => effort.id)
+  assert.deepEqual(await efforts('claude-opus-5-6'), ['low', 'medium', 'high', 'xhigh', 'max'])
   assert.deepEqual(await efforts('claude-opus-5-5'), ['low', 'medium', 'high', 'xhigh', 'max'])
   assert.deepEqual(await efforts('claude-opus-4-6'), ['low', 'medium', 'high', 'max'], 'no xhigh, no minimal')
   assert.equal(await efforts('claude-haiku-4-5'), undefined)
   assert.equal(await efforts('claude-not-in-the-catalogue'), undefined)
+  assert.equal((await adapter.resolveModel('claude-bridge', 'claude-opus-5-6')).reasoning.defaultEffort, 'medium')
   assert.equal((await adapter.resolveModel('claude-bridge', 'claude-opus-5-5')).reasoning.defaultEffort, 'medium')
   assert.equal((await adapter.resolveModel('claude-bridge', 'claude-opus-4-7')).reasoning.defaultEffort, 'xhigh')
 })
 
 test('each model reports the window it asks the CLI for, with and without longContext', async () => {
-  const { MODELS } = await import('../src/models.ts')
+  const { catalogueFromModels } = await import('../src/models.ts')
+  const models = catalogueFromModels(MODEL_INFOS)
   const reported = {}
   for (const longContext of [false, true]) {
     const adapter = new ClaudeBridgeAdapter({ longContext })
-    for (const { id } of MODELS) {
+    for (const { id } of models) {
       const { contextWindow } = (await adapter.resolveModel('claude-bridge', id)).context
       const { round } = await runTurn(adapter, fake => fake.pushText('ok'), { model: id })
       const asked = round.options.extraArgs.model
@@ -1637,6 +1655,7 @@ test('each model reports the window it asks the CLI for, with and without longCo
     }
   }
   assert.equal(reported['claude-opus-5-5 false'], 1_000_000, 'Opus 5.5 is 1M with no setting')
+  assert.equal(reported['claude-opus-5-6 false'], 1_000_000, 'Opus 5.6 is 1M with no setting')
   assert.equal(reported['claude-haiku-5-5 false'], 1_000_000, 'Haiku 5.5 is 1M with no setting')
   assert.equal(reported['claude-opus-4-6 false'], 200_000, 'Opus 4.6 is plan-gated, so 200K until opted in')
   assert.equal(reported['claude-opus-4-6 true'], 1_000_000)
@@ -3154,11 +3173,12 @@ test('a call that names no effort starts the CLI with no effort and still asks f
 const EVERY_EFFORT_NAMED = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 test('every effort a model advertises reaches the CLI as that same word, for every model, and asks for summarized thinking', async () => {
-  const { MODELS } = await import('../src/models.ts')
+  const { catalogueFromModels } = await import('../src/models.ts')
+  const models = catalogueFromModels(MODEL_INFOS)
   const adapter = new ClaudeBridgeAdapter({})
   let sent = 0
   const wrong = []
-  for (const { id } of MODELS) {
+  for (const { id } of models) {
     const advertised = (await adapter.resolveModel('claude-bridge', id)).reasoning?.efforts.map(effort => effort.id) ?? []
     for (const reasoningEffort of advertised) {
       const { round, error } = await runTurn(adapter, fake => fake.pushText('ok'), { model: id, reasoningEffort })
@@ -3170,14 +3190,15 @@ test('every effort a model advertises reaches the CLI as that same word, for eve
     }
   }
   assert.deepEqual(wrong, [])
-  assert.equal(sent, 53, 'nine models with five levels, two with four, and one with none')
+  assert.equal(sent, 64, 'twelve models with five levels, one with four, and one with none')
 })
 
 test('an effort a model does not advertise is refused before the CLI is started, never sent as another level or left off', async () => {
-  const { MODELS } = await import('../src/models.ts')
+  const { catalogueFromModels } = await import('../src/models.ts')
+  const models = catalogueFromModels(MODEL_INFOS)
   const adapter = new ClaudeBridgeAdapter({})
   const refused = []
-  for (const { id } of [...MODELS, { id: 'claude-not-in-the-catalogue' }]) {
+  for (const { id } of [...models, { id: 'claude-not-in-the-catalogue' }]) {
     const advertised = (await adapter.resolveModel('claude-bridge', id)).reasoning?.efforts.map(effort => effort.id) ?? []
     for (const reasoningEffort of EVERY_EFFORT_NAMED.filter(name => !advertised.includes(name))) {
       for (const tools of [undefined, [TOOL('alpha')]]) {
@@ -3193,9 +3214,9 @@ test('an effort a model does not advertise is refused before the CLI is started,
       refused.push(`${id} ${reasoningEffort}`)
     }
   }
-  assert.equal(refused.filter(entry => entry.endsWith(' minimal')).length, 13, 'minimal is not an Anthropic level, on any model')
-  assert.ok(refused.includes('claude-opus-4-6 xhigh') && refused.includes('claude-sonnet-4-6 xhigh'))
-  assert.equal(refused.filter(entry => entry.startsWith('claude-haiku-4-5 ')).length, 6, 'nothing to choose on Haiku 4.5')
+  assert.equal(refused.filter(entry => entry.endsWith(' minimal')).length, 15, 'minimal is not an Anthropic level, on any model')
+  assert.ok(refused.includes('claude-opus-4-6 xhigh'))
+  assert.equal(refused.filter(entry => entry.startsWith('claude-haiku-4-5-20251001 ')).length, 6, 'nothing to choose on Haiku 4.5')
 
   const { round, error } = await runTurn(adapter, fake => fake.pushText('ok'), { model: 'claude-opus-4-6', reasoningEffort: 'max', tools: [TOOL('alpha')] })
   assert.equal(error, undefined, 'a refused call leaves nothing that blocks the next one on the same session')
@@ -3226,7 +3247,8 @@ test('the configured CLI executable and working directory are handed to the chil
 })
 
 test('the adapter names its provider and lists the catalogue under the provider id it is asked about', async () => {
-  const { MODELS, inputModalitiesFor } = await import('../src/models.ts')
+  const { catalogueFromModels, inputModalitiesFor } = await import('../src/models.ts')
+  const models = catalogueFromModels(MODEL_INFOS)
   const adapter = new ClaudeBridgeAdapter({})
 
   const info = adapter.providerInfo('some-provider')
@@ -3234,9 +3256,49 @@ test('the adapter names its provider and lists the catalogue under the provider 
   assert.match(info.name, /Claude/)
 
   const listed = await adapter.listModels('some-provider')
-  assert.deepEqual(listed, MODELS.map(({ id, name }) => ({ provider: 'some-provider', id, name, inputModalities: ['text', 'image'] })))
-  assert.equal(inputModalitiesFor('claude-haiku-4-5').join(), 'text,image')
+  assert.deepEqual(listed, models.map(model => ({ provider: 'some-provider', id: model.id, name: model.name, inputModalities: ['text', 'image'] })))
+  assert.equal(listed.some(entry => entry.id === 'claude-opus-5-6'), true, 'Opus 5.6 is offered when the CLI reports it')
+  assert.equal(inputModalitiesFor(models.find(model => model.id === 'claude-haiku-4-5-20251001')).join(), 'text,image')
   assert.ok(listed.length > 0)
+})
+
+test('the model list is fetched once, shared by concurrent callers, and the child closed after the fetch', async () => {
+  const adapter = new ClaudeBridgeAdapter({ pathToClaudeCodeExecutable: '/opt/claude/bin/claude', cwd: '/srv/project' })
+  const [listed, resolved] = await Promise.all([
+    adapter.listModels('claude-bridge'),
+    adapter.resolveModel('claude-bridge', 'claude-opus-5-6'),
+  ])
+  assert.equal(modelCalls.length, 1)
+  assert.equal(modelCalls[0].options.pathToClaudeCodeExecutable, '/opt/claude/bin/claude')
+  assert.equal(modelCalls[0].options.cwd, '/srv/project')
+  assert.equal(modelCalls[0].aborted, true)
+  assert.deepEqual(listed.find(entry => entry.id === 'claude-opus-5-6'), {
+    provider: 'claude-bridge', id: 'claude-opus-5-6', name: 'Claude Opus 5.6', inputModalities: ['text', 'image'],
+  })
+  assert.equal(resolved.name, 'Claude Opus 5.6')
+  await adapter.listModels('another-provider')
+  assert.equal(modelCalls.length, 1)
+})
+
+test('a call that names an effort still honours its signal after the model list loads', async () => {
+  const adapter = new ClaudeBridgeAdapter({})
+  const controller = new AbortController()
+  const { round, error } = await runTurn(adapter, fake => fake.pushText('ok'), {
+    model: 'claude-opus-5-6', reasoningEffort: 'high', signal: controller.signal,
+  })
+  assert.equal(error, undefined)
+  assert.equal(round.options.effort, 'high')
+})
+
+test('a model list fetch failure is not cached and the next call fetches again', async () => {
+  modelFailure = new Error('login required')
+  const adapter = new ClaudeBridgeAdapter({})
+  await assert.rejects(adapter.listModels('claude-bridge'), /login required/)
+  assert.equal(modelCalls.length, 1)
+  modelFailure = undefined
+  const listed = await adapter.listModels('claude-bridge')
+  assert.equal(listed.some(entry => entry.id === 'claude-opus-5-6'), true)
+  assert.equal(modelCalls.length, 2)
 })
 
 test('a prepared call streams through the adapter: its model is the resolved one and its stream starts the CLI query', async () => {
@@ -3321,7 +3383,10 @@ const finishCall = async (round, { session, reply = 'ok', init = true, echo = tr
 
 /** One whole tool-path call that the CLI finishes cleanly. `session` is the id its init message names. */
 const cleanTurn = async (adapter, extra, session, reply = 'ok') => {
-  const { turn, round } = startTurn(adapter, { tools: TOOLS, ...extra })
+  const before = calls.length
+  const turn = collect(adapter.stream(baseOptions({ tools: TOOLS, ...extra })))
+  if (calls.length === before) await queriesStarted(before + 1)
+  const round = calls.at(-1)
   await finishCall(round, { session, reply })
   const { chunks, error } = await within(turn)
   assert.equal(error, undefined, `the turn failed: ${error?.message}`)
